@@ -112,6 +112,10 @@ object Flow {
 
     /** Ergebnis-Dialog mit Teilen und – bei einer einzelnen Datei – Öffnen. */
     fun showDone(activity: Activity, title: String, result: SaveResult, mime: String, place: String) {
+        AdManager.showInter(activity) { showDoneNow(activity, title, result, mime, place) }
+    }
+
+    private fun showDoneNow(activity: Activity, title: String, result: SaveResult, mime: String, place: String) {
         val count = result.uris.size
         var msg = if (count == 1) {
             "Gespeichert in „$place“:\n${result.names[0]}"
