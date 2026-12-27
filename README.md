@@ -17,6 +17,8 @@ Die echten IDs von PDF-Werkstatt stehen in `app/build.gradle.kts` (öffentliche 
 |---|---|
 | App-ID | `ca-app-pub-7178658520690671~7731039871` |
 | Banner | `ca-app-pub-7178658520690671/9559126864` |
+| Zwischenanzeige | `ca-app-pub-7178658520690671/5519024053` |
+| Native Anzeige (Startbildschirm) | `ca-app-pub-7178658520690671/5651362328` |
 | App-Start | `ca-app-pub-7178658520690671/8695095193` |
 
 Überschreibbar per GitHub-Secrets `ADMOB_APP_ID`, `ADMOB_BANNER_ID`, `ADMOB_OPEN_ID` (z. B. mit den Google-Test-IDs aus dem Kommentar in `build.gradle.kts`).

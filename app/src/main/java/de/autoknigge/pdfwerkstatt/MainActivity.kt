@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
         adManager = AdManager(this, findViewById<FrameLayout>(R.id.adContainer), adLink, true)
         Intro.run(this) {
             adManager.start()
+            adManager.loadNative(findViewById(R.id.nativeSlot), 0xFFD4AF37.toInt(), 0xFFF8E7A4.toInt(), 0xFF243A2C.toInt())
             if (savedInstanceState == null) handleIncoming(intent)
         }
     }
