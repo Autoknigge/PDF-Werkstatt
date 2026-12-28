@@ -87,7 +87,10 @@ class ToolActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
 
         adManager = AdManager(this, findViewById<FrameLayout>(R.id.adContainer), null)
-        Intro.run(this) { adManager.start() }
+        Intro.run(this) {
+            adManager.start()
+            adManager.loadNative(findViewById(R.id.nativeSlot), 0xFFD4AF37.toInt(), 0xFFF8E7A4.toInt(), 0xFF243A2C.toInt())
+        }
 
         updateUi()
         if (savedInstanceState == null) Flow.incomingUris(intent).firstOrNull()?.let { open(it) }
