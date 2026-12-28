@@ -306,6 +306,17 @@ object PdfOps {
      * Fügt Seitenzahlen ([numbers], Lage [pos], „Seite 3 von 20“ wenn [withTotal]) und/oder ein diagonales
      * Wasserzeichen ([watermark]) ein. Berücksichtigt gedrehte Seiten.
      */
+    /** Lage eines eingefügten Logos: Spalte (0 links, 1 Mitte, 2 rechts) und Zeile (0 oben, 1 Mitte, 2 unten). */
+    class Logo(
+        val file: java.io.File,
+        val col: Int,
+        val row: Int,
+        /** Breite als Bruchteil der Seitenbreite. */
+        val widthFrac: Float,
+        val firstPageOnly: Boolean,
+        val alpha: Float
+    )
+
     fun stamp(
         ctx: Context,
         source: PdfSource,
@@ -313,6 +324,7 @@ object PdfOps {
         pos: NumPos,
         withTotal: Boolean,
         watermark: String,
+        logo: Logo? = null,
         progress: (Int) -> Unit
     ): SaveResult {
         val name = "${source.baseName}_beschriftet.pdf"
@@ -322,6 +334,8 @@ object PdfOps {
             val bold = PDType1Font.HELVETICA_BOLD
             val total = doc.numberOfPages
             val wmText = if (wm.isNotEmpty()) printable(bold, wm) else ""
+            val logoBmp = logo?.let { android.graphics.BitmapFactory.decodeFile(it.file.absolutePath) }
+            val logoImg = logoBmp?.let { LosslessFactory.createFromImage(doc, it) }
             for (i in 0 until total) {
                 val page = doc.getPage(i)
                 val box = page.cropBox
@@ -359,6 +373,20 @@ object PdfOps {
                         cs.setTextMatrix(Matrix.getRotateInstance(ang.toDouble(), sx, sy))
                         cs.showText(wmText)
                         cs.endText()
+                        cs.restoreGraphicsState()
+                    }
+                    if (logo != null && logoBmp != null && logoImg != null && (!logo.firstPageOnly || i == 0)) {
+                        var lw = logo.widthFrac * vw
+                        var lh = lw * logoBmp.height / logoBmp.width
+                        if (lh > 0.5f * vh) { lh = 0.5f * vh; lw = lh * logoBmp.width / logoBmp.height }
+                        val edge = if (numbers) 42f else 28f
+                        val lx = when (logo.col) { 0 -> 28f; 1 -> (vw - lw) / 2f; else -> vw - 28f - lw }
+                        val ly = when (logo.row) { 0 -> vh - edge - lh; 1 -> (vh - lh) / 2f; else -> edge }
+                        cs.saveGraphicsState()
+                        if (logo.alpha < 0.99f) {
+                            cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = logo.alpha })
+                        }
+                        cs.drawImage(logoImg, lx, ly, lw, lh)
                         cs.restoreGraphicsState()
                     }
                     if (numbers) {

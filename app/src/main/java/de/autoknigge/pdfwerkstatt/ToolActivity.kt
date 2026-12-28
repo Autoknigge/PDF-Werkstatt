@@ -1,5 +1,6 @@
 package de.autoknigge.pdfwerkstatt
 
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.CheckBox
@@ -46,6 +47,17 @@ class ToolActivity : AppCompatActivity() {
         if (uri != null) open(uri)
     }
 
+    // Logo oder Bild zum Einfügen (nur im Modus „Seitenzahlen & Wasserzeichen“)
+    private val logoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) saveLogo(uri)
+    }
+    private val logoFile by lazy { java.io.File(filesDir, "stamp_logo.png") }
+    private lateinit var tvLogo: TextView
+    private lateinit var spLogoPos: android.widget.Spinner
+    private lateinit var spLogoSize: android.widget.Spinner
+    private lateinit var cbLogoFirst: CheckBox
+    private lateinit var cbLogoFaint: CheckBox
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         mode = Mode.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_MODE) } ?: Mode.COMPRESS
@@ -70,7 +82,7 @@ class ToolActivity : AppCompatActivity() {
             Mode.STAMP to R.id.secStamp
         ).forEach { (m, id) -> findViewById<View>(id).visibility = if (m == mode) View.VISIBLE else View.GONE }
 
-        if (mode == Mode.STAMP) restoreStamp()
+        if (mode == Mode.STAMP) { buildLogoUi(); restoreStamp() }
 
         val etRanges = findViewById<EditText>(R.id.etRanges)
         findViewById<RadioGroup>(R.id.rgSplit).setOnCheckedChangeListener { _, id ->
@@ -207,7 +219,80 @@ class ToolActivity : AppCompatActivity() {
     private fun saveStamp(numbers: Boolean, posId: Int, total: Boolean, watermark: String) {
         getSharedPreferences("stamp", MODE_PRIVATE).edit()
             .putBoolean("numbers", numbers).putInt("pos", posId).putBoolean("total", total)
-            .putString("watermark", watermark).apply()
+            .putString("watermark", watermark)
+            .putInt("logoPos", spLogoPos.selectedItemPosition).putInt("logoSize", spLogoSize.selectedItemPosition)
+            .putBoolean("logoFirst", cbLogoFirst.isChecked).putBoolean("logoFaint", cbLogoFaint.isChecked)
+            .apply()
+    }
+
+    private val logoPosNames = arrayOf("Oben links", "Oben Mitte", "Oben rechts", "Mitte der Seite", "Unten links", "Unten Mitte", "Unten rechts")
+    private val logoPosCol = intArrayOf(0, 1, 2, 1, 0, 1, 2)
+    private val logoPosRow = intArrayOf(0, 0, 0, 1, 2, 2, 2)
+    private val logoSizeNames = arrayOf("Klein (15 % der Breite)", "Mittel (25 %)", "Groß (40 %)", "Sehr groß (60 %)")
+    private val logoSizeFrac = floatArrayOf(0.15f, 0.25f, 0.40f, 0.60f)
+
+    private fun logoSpinner(items: Array<String>): android.widget.Spinner {
+        val sp = android.widget.Spinner(this)
+        sp.adapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply { setTextColor(getColor(R.color.text_hell)); textSize = 14f }
+            override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                (super.getDropDownView(position, convertView, parent) as TextView).apply { setTextColor(0xFF1A2C20.toInt()); textSize = 15f; setPadding(32, 24, 32, 24) }
+        }
+        return sp
+    }
+
+    private fun buildLogoUi() {
+        val box = findViewById<android.widget.LinearLayout>(R.id.logoBox)
+        val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        fun lp(top: Int) = android.widget.LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
+        box.addView(TextView(this).apply {
+            text = "Logo oder Bild einfügen (PNG oder JPEG)"; textSize = 13f; setTextColor(getColor(R.color.gold)); setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        val row = android.widget.LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        val choose = TextView(this).apply {
+            text = "Bild wählen"; textSize = 14f; setTextColor(0xFF2A1B08.toInt()); setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setBackgroundResource(R.drawable.bg_tile_yellow); setPadding(dp(16), dp(8), dp(16), dp(14))
+            setOnClickListener { logoPicker.launch("image/*") }
+        }
+        row.addView(choose, android.widget.LinearLayout.LayoutParams(-2, -2))
+        tvLogo = TextView(this).apply {
+            textSize = 13f; setTextColor(getColor(R.color.text_hell)); setPadding(dp(12), 0, dp(8), 0)
+            setOnClickListener { if (logoFile.exists()) { logoFile.delete(); refreshLogo(); Flow.toast(this@ToolActivity, "Bild entfernt.") } }
+        }
+        row.addView(tvLogo, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(row, lp(6))
+        spLogoPos = logoSpinner(logoPosNames); spLogoPos.setSelection(2)
+        spLogoSize = logoSpinner(logoSizeNames); spLogoSize.setSelection(1)
+        box.addView(spLogoPos, lp(6)); box.addView(spLogoSize, lp(2))
+        cbLogoFirst = CheckBox(this).apply { text = "Nur auf der ersten Seite"; setTextColor(getColor(R.color.text_hell)); buttonTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.gold)) }
+        cbLogoFaint = CheckBox(this).apply { text = "Durchscheinend (Wasserzeichen-Wirkung)"; setTextColor(getColor(R.color.text_hell)); buttonTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.gold)) }
+        box.addView(cbLogoFirst, lp(2)); box.addView(cbLogoFaint, lp(0))
+        refreshLogo()
+    }
+
+    private fun refreshLogo() {
+        tvLogo.text = if (logoFile.exists()) "Bild gewählt ✓ (zum Entfernen hier tippen)" else "Kein Bild gewählt"
+    }
+
+    /** Verkleinert das gewählte Bild (höchstens 1200 Pixel) und speichert es als PNG mit Transparenz im App-Speicher. */
+    private fun saveLogo(uri: Uri) {
+        try {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+            var sample = 1
+            while (opts.outWidth / sample > 2400 || opts.outHeight / sample > 2400) sample *= 2
+            val bmp = contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: return Flow.toast(this, "Das Bild konnte nicht gelesen werden.")
+            val k = minOf(1f, 1200f / maxOf(bmp.width, bmp.height))
+            val out = if (k < 1f) android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt().coerceAtLeast(1), (bmp.height * k).toInt().coerceAtLeast(1), true) else bmp
+            logoFile.outputStream().use { out.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            refreshLogo()
+        } catch (e: Exception) {
+            Flow.toast(this, "Das Bild konnte nicht gelesen werden.")
+        }
     }
 
     private fun restoreStamp() {
@@ -220,14 +305,23 @@ class ToolActivity : AppCompatActivity() {
         }
         findViewById<CheckBox>(R.id.cbNumTotal).isChecked = p.getBoolean("total", false)
         findViewById<EditText>(R.id.etWatermark).setText(p.getString("watermark", ""))
+        spLogoPos.setSelection(p.getInt("logoPos", 2).coerceIn(0, logoPosNames.size - 1))
+        spLogoSize.setSelection(p.getInt("logoSize", 1).coerceIn(0, logoSizeNames.size - 1))
+        cbLogoFirst.isChecked = p.getBoolean("logoFirst", false)
+        cbLogoFaint.isChecked = p.getBoolean("logoFaint", false)
     }
 
     private fun runStamp(src: PdfSource) {
         val numbers = findViewById<CheckBox>(R.id.cbNumbers).isChecked
         val wm = findViewById<EditText>(R.id.etWatermark).text.toString().trim()
-        if (!numbers && wm.isEmpty()) {
-            return Flow.toast(this, "Wähle Seitenzahlen oder gib ein Wasserzeichen-Wort ein.")
+        val hasLogo = logoFile.exists()
+        if (!numbers && wm.isEmpty() && !hasLogo) {
+            return Flow.toast(this, "Wähle Seitenzahlen, gib ein Wasserzeichen-Wort ein oder wähle ein Bild.")
         }
+        val logo = if (hasLogo) {
+            val lp = spLogoPos.selectedItemPosition
+            PdfOps.Logo(logoFile, logoPosCol[lp], logoPosRow[lp], logoSizeFrac[spLogoSize.selectedItemPosition], cbLogoFirst.isChecked, if (cbLogoFaint.isChecked) 0.3f else 1f)
+        } else null
         val pos = when (findViewById<RadioGroup>(R.id.rgNumPos).checkedRadioButtonId) {
             R.id.rbPosRight -> PdfOps.NumPos.BOTTOM_RIGHT
             R.id.rbPosTop -> PdfOps.NumPos.TOP_RIGHT
@@ -235,7 +329,7 @@ class ToolActivity : AppCompatActivity() {
         }
         val total = findViewById<CheckBox>(R.id.cbNumTotal).isChecked
         saveStamp(numbers, findViewById<RadioGroup>(R.id.rgNumPos).checkedRadioButtonId, total, wm)
-        work(src.pages, "Einfügen fehlgeschlagen", { p -> PdfOps.stamp(this, src, numbers, pos, total, wm, p) }) {
+        work(src.pages, "Einfügen fehlgeschlagen", { p -> PdfOps.stamp(this, src, numbers, pos, total, wm, logo, p) }) {
             Flow.showDone(this, "PDF beschriftet", it, "application/pdf", "Downloads/${Docs.FOLDER}")
         }
     }
