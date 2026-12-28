@@ -52,6 +52,15 @@ class SignController(private val act: AppCompatActivity, private val host: SignH
     }
 
     val worker: ExecutorService = Executors.newSingleThreadExecutor()
+
+    // Logo/Stempel wählen und Sicherung zurückspielen (müssen vor dem Start der Seite angemeldet werden)
+    private val logoPicker = act.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) onLogoPicked(uri)
+    }
+    private val restorePicker = act.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) askRestore(uri)
+    }
+
     val view: LinearLayout
     private var pages = 0
     private var pageIdx = 0
@@ -176,6 +185,10 @@ class SignController(private val act: AppCompatActivity, private val host: SignH
         val row3 = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(14), dp(6), dp(14), 0) }
         row3.addView(darkButton("✎  Text schreiben / korrigieren") { showTextDialog() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         view.addView(row3, LinearLayout.LayoutParams(MATCH, WRAP))
+        val row4 = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(14), dp(6), dp(14), 0) }
+        row4.addView(darkButton("🏷  Logo / Stempel") { showLogos() }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
+        row4.addView(darkButton("💾  Sicherung") { showBackup() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        view.addView(row4, LinearLayout.LayoutParams(MATCH, WRAP))
 
         btnSave = text("Speichern", 20f, act.resources.getColor(R.color.auf_gold, act.theme), true).apply {
             gravity = Gravity.CENTER
@@ -413,6 +426,175 @@ class SignController(private val act: AppCompatActivity, private val host: SignH
             }
             .setNegativeButton("Abbrechen", null)
             .show()
+    }
+
+    // ------------------------------------------------------------------ Logos und Stempel
+
+    /** Liste der gespeicherten Logos und Stempel: auswählen und einsetzen, löschen, neues Bild wählen. */
+    private fun showLogos() {
+        val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val list = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(ScrollView(act).apply { addView(list) }, LinearLayout.LayoutParams(MATCH, WRAP))
+        lateinit var dlg: AlertDialog
+        fun fill() {
+            list.removeAllViews()
+            val files = LogoStore.list(act)
+            if (files.isEmpty()) list.addView(text("Noch kein Logo und kein Stempel gespeichert. Tippe auf „Neues Bild“.", 14f, DIM))
+            for (f in files) {
+                val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+                val iv = ImageView(act).apply {
+                    setImageBitmap(LogoStore.load(f))
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setBackgroundColor(Color.WHITE)
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                    setOnClickListener { dlg.dismiss(); placeLogo(f) }
+                }
+                row.addView(iv, LinearLayout.LayoutParams(0, dp(84), 1f))
+                row.addView(text("✕", 18f, DIM).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "Dieses Bild löschen"
+                    setOnClickListener { LogoStore.delete(f); fill() }
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                list.addView(row)
+            }
+            list.addView(text("Tippe auf ein Bild, um es auf die Seite zu setzen. Danach schiebst du es mit dem Finger an die richtige Stelle. Die Bilder bleiben nur auf deinem Gerät gespeichert.", 12f, DIM), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        }
+        fill()
+        dlg = AlertDialog.Builder(act)
+            .setTitle("Logos und Stempel")
+            .setView(box)
+            .setPositiveButton("Neues Bild") { _, _ -> logoPicker.launch("image/*") }
+            .setNegativeButton("Schließen", null)
+            .create()
+        dlg.show()
+    }
+
+    /** Ein Bild wurde gewählt: verkleinern (höchstens 1200 Pixel), speichern und gleich einsetzen. */
+    private fun onLogoPicked(uri: Uri) {
+        worker.execute {
+            val f = runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                act.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                var sample = 1
+                while (opts.outWidth / sample > 2400 || opts.outHeight / sample > 2400) sample *= 2
+                val bmp = act.contentResolver.openInputStream(uri)!!.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                }!!
+                LogoStore.add(act, SignatureImage.scaleDown(bmp, 1200))
+            }
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                f.onSuccess { placeLogo(it) }.onFailure { toast("Das Bild konnte nicht gelesen werden.") }
+            }
+        }
+    }
+
+    private fun placeLogo(f: File) {
+        if (!hasFile) return toast(if (host.canPick) "Das Bild ist gespeichert. Wähle ein Formular, dann setzt du es ein." else "Bitte kurz warten, die Seite lädt.")
+        val bmp = LogoStore.load(f) ?: return toast("Das Bild konnte nicht gelesen werden.")
+        val p = Placement(pageIdx, 0.5f, 0.5f, 0.30f, bmp)
+        placements.add(p)
+        place.selected = p
+        setSeek(p)
+        toast("Mit dem Finger verschieben, mit zwei Fingern oder dem Regler die Größe ändern.")
+        updateControls()
+    }
+
+    // ------------------------------------------------------------------ Sicherung
+
+    private fun passwordField(hint: String) = EditText(act).apply {
+        this.hint = hint
+        inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        setSingleLine(true)
+    }
+
+    private fun showBackup() {
+        AlertDialog.Builder(act)
+            .setTitle("Sicherung")
+            .setMessage("Sichert alle Unterschriften, Logos und Stempel, die Vorlagen für Seitenzahlen & Wasserzeichen und den gemerkten Ort in einer Datei. Mit Passwort wird sie verschlüsselt.")
+            .setPositiveButton("Sicherung erstellen") { _, _ -> askBackupPassword() }
+            .setNeutralButton("Wiederherstellen") { _, _ -> restorePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            .setNegativeButton("Schließen", null)
+            .show()
+    }
+
+    private fun askBackupPassword() {
+        val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val p1 = passwordField("Passwort (mindestens 6 Zeichen)")
+        val p2 = passwordField("Passwort wiederholen")
+        box.addView(p1); box.addView(p2)
+        box.addView(text("Merke dir das Passwort gut. Ohne Passwort kann niemand die Sicherung öffnen, auch ich nicht.", 12f, DIM), LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        AlertDialog.Builder(act)
+            .setTitle("Sicherung mit Passwort")
+            .setView(box)
+            .setPositiveButton("Sichern") { _, _ ->
+                val a = p1.text.toString()
+                if (a.length < 6) return@setPositiveButton toast("Das Passwort muss mindestens 6 Zeichen haben.")
+                if (a != p2.text.toString()) return@setPositiveButton toast("Die beiden Passwörter stimmen nicht überein.")
+                runBackup(a)
+            }
+            .setNeutralButton("Ohne Passwort") { _, _ ->
+                AlertDialog.Builder(act)
+                    .setTitle("Ohne Passwort sichern?")
+                    .setMessage("Die Datei enthält deine Unterschriften und kann von jedem gelesen werden, der sie in die Hände bekommt.")
+                    .setPositiveButton("Trotzdem sichern") { _, _ -> runBackup(null) }
+                    .setNegativeButton("Abbrechen", null)
+                    .show()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun runBackup(password: String?) {
+        toast("Sicherung wird erstellt …")
+        worker.execute {
+            val r = runCatching { BackupTools.create(act, password) }
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                r.onSuccess { (_, s) ->
+                    AlertDialog.Builder(act)
+                        .setTitle("Sicherung gespeichert")
+                        .setMessage("In „Downloads/${Docs.FOLDER}“:\n${s.signatures} Unterschriften, ${s.logos} Logos/Stempel, ${s.templates} Vorlagen." +
+                            (if (password.isNullOrEmpty()) "\n\nOhne Passwort. Bewahre die Datei sicher auf." else "\n\nMit Passwort geschützt. Kopiere die Datei an einen sicheren Ort, zum Beispiel in deine Cloud oder auf den PC."))
+                        .setPositiveButton("OK", null)
+                        .show()
+                }.onFailure { toast("Die Sicherung ist fehlgeschlagen: ${it.message ?: "unbekannter Fehler"}") }
+            }
+        }
+    }
+
+    private fun askRestore(uri: Uri) {
+        val enc = runCatching { BackupTools.isEncrypted(act, uri) }.getOrDefault(false)
+        if (!enc) return runRestore(uri, null)
+        val pw = passwordField("Passwort der Sicherung")
+        AlertDialog.Builder(act)
+            .setTitle("Sicherung entsperren")
+            .setView(LinearLayout(act).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(pw, LinearLayout.LayoutParams(MATCH, WRAP)) })
+            .setPositiveButton("Wiederherstellen") { _, _ -> runRestore(uri, pw.text.toString()) }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun runRestore(uri: Uri, password: String?) {
+        toast("Sicherung wird gelesen …")
+        worker.execute {
+            val r = runCatching { BackupTools.restore(act, uri, password) }
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                r.onSuccess { s ->
+                    cur = SignatureStore.current(act)?.let { SignatureStore.load(it) }
+                    updateControls()
+                    AlertDialog.Builder(act)
+                        .setTitle("Wiederhergestellt")
+                        .setMessage("Hinzugekommen: ${s.signatures} Unterschriften, ${s.logos} Logos/Stempel, ${s.templates} Vorlagen. Was schon da war, bleibt unverändert.")
+                        .setPositiveButton("OK", null)
+                        .show()
+                }.onFailure {
+                    toast(if (it is BackupTools.WrongPassword) "Falsches Passwort oder beschädigte Datei." else "Wiederherstellen fehlgeschlagen: ${it.message ?: "unbekannter Fehler"}")
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ Einsetzen und Speichern

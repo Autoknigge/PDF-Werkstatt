@@ -425,7 +425,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Unterschreiben &amp; Text"
+                        android:text="Unterschreiben &amp; Stempeln"
                         android:textColor="#FFE9A0"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -433,7 +433,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Unterschreiben, Text schreiben und korrigieren"
+                        android:text="Unterschrift, Logo, Stempel, Text; Sicherung mit Passwort"
                         android:textColor="#FFE9A0"
                         android:textSize="13sp" />
                 </LinearLayout>

@@ -62,7 +62,7 @@ class SignActivity : AppCompatActivity(), SignHost {
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         top.addView(TextView(this).apply {
-            text = "Unterschreiben & Text"; textSize = 22f; setTextColor(0xFFD4AF37.toInt()); setTypeface(typeface, Typeface.BOLD)
+            text = "Unterschreiben & Stempeln"; textSize = 22f; setTextColor(0xFFD4AF37.toInt()); setTypeface(typeface, Typeface.BOLD)
         })
         root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         ctl = SignController(this, this)
