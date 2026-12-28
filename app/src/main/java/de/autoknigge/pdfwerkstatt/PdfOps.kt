@@ -302,11 +302,7 @@ object PdfOps {
         }
     }
 
-    /**
-     * Fügt Seitenzahlen ([numbers], Lage [pos], „Seite 3 von 20“ wenn [withTotal]) und/oder ein diagonales
-     * Wasserzeichen ([watermark]) ein. Berücksichtigt gedrehte Seiten.
-     */
-    /** Lage eines eingefügten Logos: Spalte (0 links, 1 Mitte, 2 rechts) und Zeile (0 oben, 1 Mitte, 2 unten). */
+    /** Lage eines eingefügten Bildes: Spalte (0 links, 1 Mitte, 2 rechts) und Zeile (0 oben, 1 Mitte, 2 unten). */
     class Logo(
         val file: java.io.File,
         val col: Int,
@@ -317,26 +313,61 @@ object PdfOps {
         val alpha: Float
     )
 
-    fun stamp(
-        ctx: Context,
-        source: PdfSource,
-        numbers: Boolean,
-        pos: NumPos,
-        withTotal: Boolean,
-        watermark: String,
-        logo: Logo? = null,
-        progress: (Int) -> Unit
-    ): SaveResult {
+    /** Alles, was „Seitenzahlen & Wasserzeichen“ in eine PDF schreiben kann. */
+    class StampSpec(
+        val numbers: Boolean,
+        val pos: NumPos,
+        val withTotal: Boolean,
+        /** 0 = nur Zahl, 1 = „– 3 –“, 2 = römisch (i, ii, iii). */
+        val numFormat: Int,
+        val numStart: Int,
+        val watermark: String,
+        val header: String,
+        val footer: String,
+        val logos: List<Logo>,
+        /** Seitenbereiche (1-basiert) oder null für alle Seiten. */
+        val ranges: List<IntRange>?
+    ) {
+        fun isEmpty() = !numbers && watermark.isBlank() && header.isBlank() && footer.isBlank() && logos.isEmpty()
+    }
+
+    private fun roman(n: Int): String {
+        if (n < 1 || n > 3999) return n.toString()
+        val v = intArrayOf(1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1)
+        val r = arrayOf("m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i")
+        var x = n
+        val sb = StringBuilder()
+        for (i in v.indices) while (x >= v[i]) { sb.append(r[i]); x -= v[i] }
+        return sb.toString()
+    }
+
+    /**
+     * Fügt Seitenzahlen, ein diagonales Wasserzeichen, Kopf- und Fußzeile und Bilder ein. Berücksichtigt gedrehte
+     * Seiten und, falls angegeben, nur die gewählten Seitenbereiche.
+     */
+    fun stamp(ctx: Context, source: PdfSource, spec: StampSpec, progress: (Int) -> Unit): SaveResult {
         val name = "${source.baseName}_beschriftet.pdf"
-        val wm = watermark.trim()
+        val wm = spec.watermark.trim()
         return PDDocument.load(source.file, Docs.memory()).use { doc ->
             val font = PDType1Font.HELVETICA
             val bold = PDType1Font.HELVETICA_BOLD
             val total = doc.numberOfPages
             val wmText = if (wm.isNotEmpty()) printable(bold, wm) else ""
-            val logoBmp = logo?.let { android.graphics.BitmapFactory.decodeFile(it.file.absolutePath) }
-            val logoImg = logoBmp?.let { LosslessFactory.createFromImage(doc, it) }
+            val date = java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.GERMANY).format(java.util.Date())
+            val headerText = printable(font, spec.header.trim().replace("{datum}", date))
+            val footerText = printable(font, spec.footer.trim().replace("{datum}", date))
+            val selected = BooleanArray(total) { spec.ranges == null }
+            spec.ranges?.forEach { r -> for (pg in r) if (pg in 1..total) selected[pg - 1] = true }
+            val stampedCount = selected.count { it }
+            val loaded = spec.logos.map { lg ->
+                val bmp = android.graphics.BitmapFactory.decodeFile(lg.file.absolutePath)
+                Triple(lg, bmp, bmp?.let { LosslessFactory.createFromImage(doc, it) })
+            }
+            var k = 0
             for (i in 0 until total) {
+                if (!selected[i]) { progress(i + 1); continue }
+                val number = spec.numStart + k
+                val lastNumber = spec.numStart + stampedCount - 1
                 val page = doc.getPage(i)
                 val box = page.cropBox
                 val w = box.width
@@ -353,9 +384,7 @@ object PdfOps {
                 PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                     cs.transform(m)
                     if (wmText.isNotEmpty()) {
-                        val gs = PDExtendedGraphicsState().apply {
-                            nonStrokingAlphaConstant = 0.13f
-                        }
+                        val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.13f }
                         cs.saveGraphicsState()
                         cs.setGraphicsStateParameters(gs)
                         val diag = Math.sqrt((vw * vw + vh * vh).toDouble()).toFloat()
@@ -375,30 +404,54 @@ object PdfOps {
                         cs.endText()
                         cs.restoreGraphicsState()
                     }
-                    if (logo != null && logoBmp != null && logoImg != null && (!logo.firstPageOnly || i == 0)) {
-                        var lw = logo.widthFrac * vw
-                        var lh = lw * logoBmp.height / logoBmp.width
-                        if (lh > 0.5f * vh) { lh = 0.5f * vh; lw = lh * logoBmp.width / logoBmp.height }
-                        val edge = if (numbers) 42f else 28f
-                        val lx = when (logo.col) { 0 -> 28f; 1 -> (vw - lw) / 2f; else -> vw - 28f - lw }
-                        val ly = when (logo.row) { 0 -> vh - edge - lh; 1 -> (vh - lh) / 2f; else -> edge }
+                    for ((lg, bmp, img) in loaded) {
+                        if (bmp == null || img == null || (lg.firstPageOnly && k != 0)) continue
+                        var lw = lg.widthFrac * vw
+                        var lh = lw * bmp.height / bmp.width
+                        if (lh > 0.5f * vh) { lh = 0.5f * vh; lw = lh * bmp.width / bmp.height }
+                        val edge = if (spec.numbers || footerText.isNotEmpty() || headerText.isNotEmpty()) 42f else 28f
+                        val lx = when (lg.col) { 0 -> 28f; 1 -> (vw - lw) / 2f; else -> vw - 28f - lw }
+                        val ly = when (lg.row) { 0 -> vh - edge - lh; 1 -> (vh - lh) / 2f; else -> edge }
                         cs.saveGraphicsState()
-                        if (logo.alpha < 0.99f) {
-                            cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = logo.alpha })
+                        if (lg.alpha < 0.99f) {
+                            cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = lg.alpha })
                         }
-                        cs.drawImage(logoImg, lx, ly, lw, lh)
+                        cs.drawImage(img, lx, ly, lw, lh)
                         cs.restoreGraphicsState()
                     }
-                    if (numbers) {
-                        val label = if (withTotal) "Seite ${i + 1} von $total" else "${i + 1}"
+                    if (headerText.isNotEmpty()) {
+                        val size = 9f
+                        val tw = font.getStringWidth(headerText) / 1000f * size
+                        cs.beginText()
+                        cs.setNonStrokingColor(0.3f, 0.3f, 0.3f)
+                        cs.setFont(font, size)
+                        cs.newLineAtOffset(((vw - tw) / 2f).coerceAtLeast(20f), vh - 22f)
+                        cs.showText(headerText)
+                        cs.endText()
+                    }
+                    if (footerText.isNotEmpty()) {
+                        cs.beginText()
+                        cs.setNonStrokingColor(0.3f, 0.3f, 0.3f)
+                        cs.setFont(font, 9f)
+                        cs.newLineAtOffset(28f, 14f)
+                        cs.showText(footerText)
+                        cs.endText()
+                    }
+                    if (spec.numbers) {
+                        val shown = if (spec.numFormat == 2) roman(number) else number.toString()
+                        val label = when {
+                            spec.withTotal -> "Seite $shown von " + (if (spec.numFormat == 2) roman(lastNumber) else lastNumber.toString())
+                            spec.numFormat == 1 -> "– $shown –"
+                            else -> shown
+                        }
                         val size = 11f
                         val tw = font.getStringWidth(label) / 1000f * size
                         val margin = 26f
-                        val x = when (pos) {
+                        val x = when (spec.pos) {
                             NumPos.BOTTOM_CENTER -> (vw - tw) / 2f
                             else -> vw - margin - tw
                         }
-                        val y = if (pos == NumPos.TOP_RIGHT) vh - margin else margin - 4f
+                        val y = if (spec.pos == NumPos.TOP_RIGHT) vh - margin else margin - 4f
                         cs.beginText()
                         cs.setNonStrokingColor(0.2f, 0.2f, 0.2f)
                         cs.setFont(font, size)
@@ -407,6 +460,7 @@ object PdfOps {
                         cs.endText()
                     }
                 }
+                k++
                 progress(i + 1)
             }
             val uri = Docs.save(ctx, name, "application/pdf") { doc.save(it) }
