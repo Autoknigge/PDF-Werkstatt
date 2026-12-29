@@ -1,0 +1,38 @@
+name: Store-Symbol erneuern
+
+# Ersetzt das App-Symbol (store/icon-512.png) im Play-Store-Eintrag (de-DE). Nur von Hand gestartet.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Symbol hochladen
+        env:
+          SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          pip install -q google-auth requests
+          python3 - <<'PY'
+          import os, json, requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import Request
+          creds = service_account.Credentials.from_service_account_info(json.loads(os.environ["SA_JSON"]), scopes=["https://www.googleapis.com/auth/androidpublisher"])
+          creds.refresh(Request())
+          H = {"Authorization": "Bearer " + creds.token}
+          api = "https://androidpublisher.googleapis.com"
+          path = "/androidpublisher/v3/applications/de.autoknigge.pdfwerkstatt"
+          r = requests.post(api + path + "/edits", headers=H, json={}); r.raise_for_status()
+          edit = r.json()["id"]
+          img = f"{path}/edits/{edit}/listings/de-DE/icon"
+          d = requests.delete(api + img, headers=H); print("löschen", d.status_code); d.raise_for_status()
+          with open("store/icon-512.png", "rb") as f:
+              u = requests.post(api + "/upload" + img + "?uploadType=media", headers={**H, "Content-Type": "image/png"}, data=f.read())
+          print("hochladen", u.status_code, u.text[:300]); u.raise_for_status()
+          c = requests.post(api + path + f"/edits/{edit}:commit", headers=H)
+          print("commit", c.status_code, c.text[:400]); c.raise_for_status()
+          PY
